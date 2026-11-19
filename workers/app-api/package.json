@@ -15,6 +15,7 @@
     "lint": "tsc --noEmit"
   },
   "dependencies": {
+    "@inova/auth": "workspace:*",
     "@inova/config": "workspace:*",
     "@inova/db": "workspace:*",
     "@inova/events": "workspace:*",
