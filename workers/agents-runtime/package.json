@@ -2,6 +2,9 @@
   "name": "@inova/agents-runtime",
   "version": "0.1.0",
   "private": true,
+  "dependencies": {
+    "@inova/auth": "workspace:*"
+  },
   "scripts": {
     "dev": "wrangler dev --port 8812",
     "build": "wrangler deploy --dry-run",

@@ -6,6 +6,11 @@ app = FastAPI(title="Inova OCR Service", version="0.1.0")
 
 SUPPORTED_TYPES = {"boleto", "contract", "invoice"}
 
+# MVP stub store: in-memory job registry keyed by job_id.
+# Each entry carries its owning tenant so GET /jobs/{job_id} can enforce
+# ownership. Replace with a real persistence layer before production.
+_JOBS: dict[str, dict] = {}
+
 
 class OcrJobResponse(BaseModel):
     job_id: str
@@ -42,6 +47,13 @@ async def create_job(
         "filename": file.filename,
         "fields": {"amount": "1500.00", "due_date": "2026-07-15", "barcode": "23790..."},
     }
+    _JOBS[job_id] = {
+        "tenant_id": x_tenant_id,
+        "status": "completed",
+        "document_type": document_type,
+        "confidence": confidence,
+        "result": result,
+    }
     return OcrJobResponse(
         job_id=job_id,
         status="completed",
@@ -53,10 +65,14 @@ async def create_job(
 
 @app.get("/jobs/{job_id}", response_model=OcrJobResponse)
 def get_job(job_id: str, x_tenant_id: str = Header(..., alias="X-Tenant-Id")):
+    job = _JOBS.get(job_id)
+    # Use 404 for both "missing" and "wrong tenant" to avoid leaking existence.
+    if job is None or job["tenant_id"] != x_tenant_id:
+        raise HTTPException(404, "job not found")
     return OcrJobResponse(
         job_id=job_id,
-        status="completed",
-        document_type="boleto",
-        confidence=0.96,
-        result={"tenant_id": x_tenant_id},
+        status=job["status"],
+        document_type=job["document_type"],
+        confidence=job["confidence"],
+        result=job["result"],
     )

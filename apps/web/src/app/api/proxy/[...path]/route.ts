@@ -17,15 +17,17 @@ async function proxyRequest(req: NextRequest, path: string) {
   const headers = new Headers();
   req.headers.forEach((value, key) => {
     if (key === "host" || key === "connection") return;
+    // Strip client-supplied auth surface: evita bearer-spoofing via proxy.
+    // Authorization é sempre reinjetado pelo servidor a partir do cookie
+    // HttpOnly; o Cookie bruto não precisa trafegar p/ o backend.
+    if (key === "authorization" || key === "cookie") return;
     headers.set(key, value);
   });
 
   // C5: o token de sessão vive em cookie HttpOnly e o browser não o envia como
   // Bearer. Injeta a Authorization a partir do cookie, no servidor.
-  if (!headers.has("authorization")) {
-    const token = (await cookies()).get(SESSION_COOKIE)?.value;
-    if (token) headers.set("Authorization", `Bearer ${token}`);
-  }
+  const token = (await cookies()).get(SESSION_COOKIE)?.value;
+  if (token) headers.set("Authorization", `Bearer ${token}`);
 
   const init: RequestInit = {
     method: req.method,

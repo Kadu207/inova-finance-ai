@@ -1,3 +1,4 @@
+import { verifyJwt, type AuthUser } from "@inova/auth";
 import {
   BUSINESS_AGENTS,
   type BusinessAgentId,
@@ -10,6 +11,7 @@ export { BUSINESS_AGENTS, type BusinessAgentId } from "./agents";
 
 export interface Env {
   ENVIRONMENT: string;
+  JWT_SECRET: string;
   /** Opcional — habilita o LLM (OpenRouter). Sem ela, respostas determinísticas. */
   OPENROUTER_API_KEY?: string;
   MESSAGING: Fetcher;
@@ -22,6 +24,12 @@ interface AgentState {
   agentId: BusinessAgentId;
   tenantId: string;
   messages: Array<{ role: string; content: string; at: string }>;
+}
+
+async function authFromRequest(request: Request, secret: string): Promise<AuthUser | null> {
+  const auth = request.headers.get("Authorization");
+  if (!auth?.startsWith("Bearer ")) return null;
+  return verifyJwt(auth.slice("Bearer ".length), secret);
 }
 
 export class InovaBusinessAgent {
@@ -40,13 +48,15 @@ export class InovaBusinessAgent {
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const agentId = (url.searchParams.get("agent") ?? this.agentState.agentId) as BusinessAgentId;
-    const tenantId = request.headers.get("X-Tenant-Id") ?? this.agentState.tenantId;
+
+    const user = await authFromRequest(request, this.env.JWT_SECRET);
+    if (!user) {
+      return Response.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    const tenantId = user.tenantId;
 
     if (!BUSINESS_AGENTS.includes(agentId)) {
       return Response.json({ error: "Agente inválido" }, { status: 400 });
-    }
-    if (!tenantId) {
-      return Response.json({ error: "Missing X-Tenant-Id" }, { status: 400 });
     }
 
     this.agentState.agentId = agentId;
@@ -99,9 +109,13 @@ export default {
       return Response.json({ status: "ok", service: "inova-agents", agents: BUSINESS_AGENTS });
     }
 
-    const tenantId = request.headers.get("X-Tenant-Id") ?? "default";
+    const user = await authFromRequest(request, env.JWT_SECRET);
+    if (!user) {
+      return Response.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
     const agentName = url.searchParams.get("agent") ?? "suporte";
-    const id = env.AGENT.idFromName(`${tenantId}:${agentName}`);
+    const id = env.AGENT.idFromName(`${user.tenantId}:${agentName}`);
     const stub = env.AGENT.get(id);
     return stub.fetch(request);
   },

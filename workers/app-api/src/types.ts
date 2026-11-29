@@ -21,10 +21,4 @@ export interface TenantContext {
   userId?: string;
 }
 
-export interface AuthUser {
-  userId: string;
-  email: string;
-  tenantId: string;
-  role: string;
-  branchIds: string[];
-}
+export type { AuthUser } from "@inova/auth";
