@@ -2,10 +2,11 @@ import { Hono } from "hono";
 import { createEvent } from "@inova/events";
 import type { PrismaClient } from "@inova/db";
 import type { Env, TenantContext, AuthUser } from "../types";
-import { verifyJwt } from "../auth";
 import { hasPermission } from "../rbac";
+import { requireAuth } from "../middleware/auth";
 import { getDb, resolveConnectionString } from "../db/client";
 import { writeAuditLog } from "../db/audit-store";
+import { PayableCreate, ReceivableCreate, validationError } from "../schemas";
 import {
   listPayables,
   createPayable,
@@ -19,31 +20,12 @@ type FinanceVars = { tenant: TenantContext; user: AuthUser; db: PrismaClient | n
 
 export const financeRoutes = new Hono<{ Bindings: Env; Variables: FinanceVars }>();
 
+// C1 — Isolamento multitenant (NON-NEGOTIABLE): tenant derivado do JWT assinado,
+// nunca do header X-Tenant-Id. `requireAuth` emite `tenant.header_mismatch` warn
+// quando o header diverge do claim. Permissão base: "finance:read"; writes
+// adicionam `hasPermission(user.role, "finance:write")` por handler.
+financeRoutes.use("*", requireAuth("finance:read"));
 financeRoutes.use("*", async (c, next) => {
-  const token = c.req.header("Authorization")?.replace("Bearer ", "");
-  if (!token) return c.json({ error: "Unauthorized" }, 401);
-  const user = await verifyJwt(token, c.env.JWT_SECRET);
-  if (!user) return c.json({ error: "Invalid token" }, 401);
-  if (!hasPermission(user.role, "finance:read")) return c.json({ error: "Forbidden" }, 403);
-
-  // C1 — Isolamento multitenant (NON-NEGOTIABLE): o tenant de TODA query é
-  // derivado do JWT assinado, nunca do header X-Tenant-Id (controlado pelo
-  // cliente). Um header forjado/divergente não pode mais pivotar para outro
-  // tenant. O header serve apenas como pista/correlação.
-  const headerTenant = c.get("tenant");
-  if (headerTenant.tenantId !== user.tenantId) {
-    console.warn(
-      JSON.stringify({
-        level: "warn",
-        message: "tenant.header_mismatch",
-        headerTenantId: headerTenant.tenantId,
-        jwtTenantId: user.tenantId,
-        correlationId: headerTenant.correlationId,
-      }),
-    );
-  }
-  c.set("tenant", { ...headerTenant, tenantId: user.tenantId, userId: user.userId });
-  c.set("user", user);
   c.set("db", await getDb(resolveConnectionString(c.env)));
   await next();
 });
@@ -61,13 +43,9 @@ financeRoutes.post("/payables", async (c) => {
     return c.json({ error: "Forbidden" }, 403);
   }
 
-  const body = await c.req.json<{
-    supplierName: string;
-    amount: string;
-    dueDate: string;
-    branchId: string;
-    costCenterId?: string;
-  }>();
+  const parsed = PayableCreate.safeParse(await c.req.json().catch(() => ({})));
+  if (!parsed.success) return validationError(c, parsed.error);
+  const body = parsed.data;
   const idempotencyKey = c.req.header("X-Idempotency-Key") ?? crypto.randomUUID();
 
   const payable = await createPayable(c.get("db"), tenant.tenantId, {
@@ -110,13 +88,9 @@ financeRoutes.post("/receivables", async (c) => {
     return c.json({ error: "Forbidden" }, 403);
   }
 
-  const body = await c.req.json<{
-    customerName: string;
-    amount: string;
-    dueDate: string;
-    branchId: string;
-    costCenterId?: string;
-  }>();
+  const parsed = ReceivableCreate.safeParse(await c.req.json().catch(() => ({})));
+  if (!parsed.success) return validationError(c, parsed.error);
+  const body = parsed.data;
   const idempotencyKey = c.req.header("X-Idempotency-Key") ?? crypto.randomUUID();
 
   const receivable = await createReceivable(c.get("db"), tenant.tenantId, {

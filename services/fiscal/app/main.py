@@ -1,7 +1,10 @@
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import HTTPException
 from pydantic import BaseModel
 
-app = FastAPI(title="Inova Fiscal Service", version="0.1.0")
+from inova_fastapi import TenantHeader, make_app, router_health
+
+app = make_app("Inova Fiscal Service", "0.1.0")
+app.include_router(router_health("fiscal", "0.1.0"))
 
 
 class NfeRequest(BaseModel):
@@ -9,13 +12,8 @@ class NfeRequest(BaseModel):
     tenant_cnpj: str
 
 
-@app.get("/health")
-def health():
-    return {"status": "ok", "service": "fiscal"}
-
-
 @app.post("/nfe/parse")
-def parse_nfe(payload: NfeRequest, x_tenant_id: str = Header(..., alias="X-Tenant-Id")):
+def parse_nfe(payload: NfeRequest, x_tenant_id: TenantHeader):
     if not payload.xml_content.strip():
         raise HTTPException(400, "XML vazio")
     return {
@@ -27,8 +25,5 @@ def parse_nfe(payload: NfeRequest, x_tenant_id: str = Header(..., alias="X-Tenan
 
 
 @app.post("/sped/export")
-def export_sped(
-    period: str,
-    x_tenant_id: str = Header(..., alias="X-Tenant-Id"),
-):
+def export_sped(period: str, x_tenant_id: TenantHeader):
     return {"tenant_id": x_tenant_id, "period": period, "status": "queued", "job_id": "sped-stub-001"}

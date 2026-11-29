@@ -1,6 +1,9 @@
 FROM python:3.12-slim
 WORKDIR /app
-COPY requirements.txt .
+# Build context deve ser a raiz do repo: `docker build -f services/ocr/Dockerfile .`
+# (docker-compose.yml usa `context: ../../`). Ver bridges/Dockerfile para detalhes.
+COPY packages/inova_fastapi /packages/inova_fastapi
+COPY services/ocr/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY app ./app
+COPY services/ocr/app ./app
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

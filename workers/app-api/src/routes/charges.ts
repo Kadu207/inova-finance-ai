@@ -1,25 +1,21 @@
 import { Hono } from "hono";
 import type { PrismaClient } from "@inova/db";
 import type { Env, TenantContext, AuthUser } from "../types";
-import { verifyJwt, timingSafeEqual } from "../auth";
 import { hasPermission } from "../rbac";
+import { requireAuth } from "../middleware/auth";
 import { getDb, resolveConnectionString } from "../db/client";
 import { writeAuditLog } from "../db/audit-store";
 import { createCharge, listCharges, markChargePaid } from "../db/charges-store";
 import { resolvePsp } from "../integrations/psp";
+import { ChargeCreate, PspWebhookPayload, validationError } from "../schemas";
+import { verifyHmac } from "../webhooks/signature";
 
 type ChargeVars = { tenant: TenantContext; user: AuthUser; db: PrismaClient | null };
 
 export const chargesRoutes = new Hono<{ Bindings: Env; Variables: ChargeVars }>();
 
+chargesRoutes.use("*", requireAuth("finance:read"));
 chargesRoutes.use("*", async (c, next) => {
-  const token = c.req.header("Authorization")?.replace("Bearer ", "");
-  if (!token) return c.json({ error: "Unauthorized" }, 401);
-  const user = await verifyJwt(token, c.env.JWT_SECRET);
-  if (!user) return c.json({ error: "Invalid token" }, 401);
-  if (!hasPermission(user.role, "finance:read")) return c.json({ error: "Forbidden" }, 403);
-  c.set("tenant", { ...c.get("tenant"), tenantId: user.tenantId, userId: user.userId });
-  c.set("user", user);
   c.set("db", await getDb(resolveConnectionString(c.env)));
   await next();
 });
@@ -30,10 +26,9 @@ chargesRoutes.post("/", async (c) => {
   const user = c.get("user");
   if (!hasPermission(user.role, "finance:write")) return c.json({ error: "Forbidden" }, 403);
 
-  const body = await c.req.json<{ receivableId: string; method: "boleto" | "pix" }>().catch(() => null);
-  if (!body?.receivableId || (body.method !== "boleto" && body.method !== "pix")) {
-    return c.json({ error: "receivableId e method (boleto|pix) são obrigatórios" }, 400);
-  }
+  const parsed = ChargeCreate.safeParse(await c.req.json().catch(() => ({})));
+  if (!parsed.success) return validationError(c, parsed.error);
+  const body = parsed.data;
 
   const charge = await createCharge(c.get("db"), tenant.tenantId, body, resolvePsp(c.env));
   if (!charge) return c.json({ error: "Recebível não encontrado ou não está aberto" }, 404);
@@ -59,20 +54,21 @@ chargesRoutes.get("/", async (c) => {
 
 export const pspWebhookRoutes = new Hono<{ Bindings: Env }>();
 
-async function verifySignature(secret: string, rawBody: string, signature: string | undefined): Promise<boolean> {
-  if (!signature) return false;
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const expected = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(rawBody));
-  return timingSafeEqual(signature, btoa(String.fromCharCode(...new Uint8Array(expected))));
-}
-
 pspWebhookRoutes.post("/psp", async (c) => {
   const raw = await c.req.text();
-  if (!(await verifySignature(c.env.VPS_WEBHOOK_SECRET, raw, c.req.header("X-Signature")))) {
+  if (!(await verifyHmac(c.env.VPS_WEBHOOK_SECRET, raw, c.req.header("X-Signature")))) {
     return c.json({ error: "Invalid signature" }, 401);
   }
 
-  const body = JSON.parse(raw) as { event?: string; providerId?: string; externalReference?: string };
+  let parsedBody: unknown;
+  try {
+    parsedBody = JSON.parse(raw);
+  } catch {
+    return c.json({ received: true, skipped: true });
+  }
+  const parsed = PspWebhookPayload.safeParse(parsedBody);
+  if (!parsed.success) return c.json({ received: true, skipped: true });
+  const body = parsed.data;
   const confirmed =
     body.event === "payment.confirmed" || body.event === "PAYMENT_RECEIVED" || body.event === "PAYMENT_CONFIRMED";
   if (!confirmed || !body.providerId || !body.externalReference) {

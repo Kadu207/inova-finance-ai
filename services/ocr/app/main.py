@@ -1,8 +1,11 @@
-from fastapi import FastAPI, Header, HTTPException, UploadFile, File
+from fastapi import Header, HTTPException, UploadFile, File
 from pydantic import BaseModel
 import uuid
 
-app = FastAPI(title="Inova OCR Service", version="0.1.0")
+from inova_fastapi import TenantHeader, make_app, router_health
+
+app = make_app("Inova OCR Service", "0.1.0")
+app.include_router(router_health("ocr", "0.1.0"))
 
 SUPPORTED_TYPES = {"boleto", "contract", "invoice"}
 
@@ -20,16 +23,11 @@ class OcrJobResponse(BaseModel):
     result: dict | None = None
 
 
-@app.get("/health")
-def health():
-    return {"status": "ok", "service": "ocr"}
-
-
 @app.post("/jobs", response_model=OcrJobResponse)
 async def create_job(
     document_type: str,
+    x_tenant_id: TenantHeader,
     file: UploadFile = File(...),
-    x_tenant_id: str = Header(..., alias="X-Tenant-Id"),
     x_correlation_id: str = Header(default_factory=lambda: str(uuid.uuid4()), alias="X-Correlation-Id"),
 ):
     if document_type not in SUPPORTED_TYPES:
@@ -64,7 +62,7 @@ async def create_job(
 
 
 @app.get("/jobs/{job_id}", response_model=OcrJobResponse)
-def get_job(job_id: str, x_tenant_id: str = Header(..., alias="X-Tenant-Id")):
+def get_job(job_id: str, x_tenant_id: TenantHeader):
     job = _JOBS.get(job_id)
     # Use 404 for both "missing" and "wrong tenant" to avoid leaking existence.
     if job is None or job["tenant_id"] != x_tenant_id:

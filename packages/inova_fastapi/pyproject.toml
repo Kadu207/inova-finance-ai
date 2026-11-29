@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "inova_fastapi"
+version = "0.1.0"
+description = "Shared FastAPI framework for Inova Finance AI Python services."
+readme = "README.md"
+requires-python = ">=3.11"
+authors = [{ name = "Inova Finance AI" }]
+license = { text = "Proprietary" }
+dependencies = [
+    "fastapi>=0.115.6",
+    "pydantic>=2.10.4",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.4",
+    "httpx>=0.28.1",
+]
+
+[tool.setuptools.packages.find]
+include = ["inova_fastapi*"]

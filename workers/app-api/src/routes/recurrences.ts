@@ -1,11 +1,32 @@
 import { Hono } from "hono";
+import { z } from "zod";
 import type { PrismaClient } from "@inova/db";
 import type { Env, TenantContext, AuthUser } from "../types";
 import { verifyJwt } from "../auth";
 import { hasPermission } from "../rbac";
 import { getDb, resolveConnectionString } from "../db/client";
 import { writeAuditLog } from "../db/audit-store";
+import { Money, EntityId, validationError } from "../schemas";
 import { createRecurrence, listRecurrences, runRecurrences } from "../db/recurrences-store";
+
+// Schemas inline de recorrências (não exportados; só esta rota os usa).
+const RecurrenceCreate = z.object({
+  type: z.enum(["payable", "receivable"], {
+    errorMap: () => ({ message: "type deve ser 'payable' ou 'receivable'" }),
+  }),
+  name: z.string().min(1, "name é obrigatório").max(200),
+  amount: Money,
+  dayOfMonth: z.number().int().min(1).max(31),
+  branchId: EntityId,
+  costCenterId: EntityId.optional(),
+});
+
+const RecurrenceRun = z.object({
+  month: z
+    .string()
+    .regex(/^\d{4}-\d{2}$/u, "month deve ter o formato YYYY-MM")
+    .optional(),
+});
 
 type RecVars = { tenant: TenantContext; user: AuthUser; db: PrismaClient | null };
 
@@ -28,20 +49,9 @@ recurrenceRoutes.post("/", async (c) => {
   const user = c.get("user");
   if (!hasPermission(user.role, "finance:write")) return c.json({ error: "Forbidden" }, 403);
 
-  const body = await c.req
-    .json<{ type?: string; name?: string; amount?: string; dayOfMonth?: number; branchId?: string; costCenterId?: string }>()
-    .catch(() => null);
-  if (
-    (body?.type !== "payable" && body?.type !== "receivable") ||
-    !body?.name ||
-    !body?.amount ||
-    !body?.branchId ||
-    typeof body?.dayOfMonth !== "number" ||
-    body.dayOfMonth < 1 ||
-    body.dayOfMonth > 31
-  ) {
-    return c.json({ error: "type (payable|receivable), name, amount, dayOfMonth (1-31) e branchId são obrigatórios" }, 400);
-  }
+  const parsed = RecurrenceCreate.safeParse(await c.req.json().catch(() => ({})));
+  if (!parsed.success) return validationError(c, parsed.error);
+  const body = parsed.data;
 
   const rec = await createRecurrence(c.get("db"), tenant.tenantId, {
     type: body.type,
@@ -65,8 +75,9 @@ recurrenceRoutes.post("/run", async (c) => {
   const tenant = c.get("tenant");
   const user = c.get("user");
   if (!hasPermission(user.role, "finance:write")) return c.json({ error: "Forbidden" }, 403);
-  const body = await c.req.json<{ month?: string }>().catch(() => ({}) as { month?: string });
-  const month = body.month && /^\d{4}-\d{2}$/.test(body.month) ? body.month : new Date().toISOString().slice(0, 7);
+  // Idempotente: body inválido/ausente usa o mês corrente (comportamento preservado).
+  const parsed = RecurrenceRun.safeParse(await c.req.json().catch(() => ({})));
+  const month = parsed.success && parsed.data.month ? parsed.data.month : new Date().toISOString().slice(0, 7);
   const result = await runRecurrences(c.get("db"), tenant.tenantId, month);
   await writeAuditLog(c.get("db"), { tenantId: tenant.tenantId, actorId: user.userId, action: "recurrence.run", resource: month, payload: result }).catch(() => {});
   return c.json({ data: { month, ...result } });

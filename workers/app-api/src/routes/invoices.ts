@@ -7,6 +7,7 @@ import { getDb, resolveConnectionString } from "../db/client";
 import { writeAuditLog } from "../db/audit-store";
 import { issueInvoice, listInvoices, updateInvoiceFromWebhook } from "../db/invoices-store";
 import { resolveNfse } from "../integrations/nfse";
+import { InvoiceCreate, NfseWebhookPayload, validationError } from "../schemas";
 
 type InvoiceVars = { tenant: TenantContext; user: AuthUser; db: PrismaClient | null };
 
@@ -30,10 +31,9 @@ invoiceRoutes.post("/", async (c) => {
   const user = c.get("user");
   if (!hasPermission(user.role, "finance:write")) return c.json({ error: "Forbidden" }, 403);
 
-  const body = await c.req
-    .json<{ receivableId?: string; serviceDescription?: string; amount?: string; customerName?: string }>()
-    .catch(() => null);
-  if (!body?.serviceDescription) return c.json({ error: "serviceDescription é obrigatório" }, 400);
+  const parsed = InvoiceCreate.safeParse(await c.req.json().catch(() => ({})));
+  if (!parsed.success) return validationError(c, parsed.error);
+  const body = parsed.data;
 
   const result = await issueInvoice(
     c.get("db"),
@@ -78,14 +78,15 @@ nfseWebhookRoutes.post("/nfse", async (c) => {
     return c.json({ error: "Invalid signature" }, 401);
   }
 
-  const body = JSON.parse(raw) as {
-    providerId?: string;
-    externalReference?: string;
-    status?: string;
-    number?: string;
-    pdfUrl?: string;
-    xmlUrl?: string;
-  };
+  let rawParsed: unknown;
+  try {
+    rawParsed = JSON.parse(raw);
+  } catch {
+    return c.json({ received: true, skipped: true });
+  }
+  const parsed = NfseWebhookPayload.safeParse(rawParsed);
+  if (!parsed.success) return c.json({ received: true, skipped: true });
+  const body = parsed.data;
   if (!body.providerId || !body.externalReference || !body.status) {
     return c.json({ received: true, skipped: true });
   }

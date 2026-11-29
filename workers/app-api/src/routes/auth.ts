@@ -7,6 +7,7 @@ import { enableMfaForUser, verifyDbCredentials } from "../db/auth-store";
 import { getDb, resolveConnectionString } from "../db/client";
 import { DEMO_ADMIN_EMAIL } from "../db/seed";
 import { issueRefreshToken, consumeRefreshToken, revokeRefreshToken } from "../refresh-tokens";
+import { LoginBody, RefreshBody, LogoutBody, MfaVerifyBody, validationError } from "../schemas";
 
 // Access token mantido em 1h para não regredir a UX atual (o frontend ainda não consome
 // /refresh). Com o refresh (7 dias) + revogação no lugar, encurtar para ~15 min é um passo
@@ -23,7 +24,9 @@ async function issueSession(env: Env, user: AuthUser): Promise<{ token: string; 
 export const authRoutes = new Hono<{ Bindings: Env }>();
 
 authRoutes.post("/login", async (c) => {
-  const body = await c.req.json<{ email: string; password: string; totp?: string }>();
+  const parsed = LoginBody.safeParse(await c.req.json().catch(() => ({})));
+  if (!parsed.success) return validationError(c, parsed.error);
+  const body = parsed.data;
   const tenantId = c.req.header("X-Tenant-Id") ?? "demo-tenant";
 
   const db = await getDb(resolveConnectionString(c.env));
@@ -108,8 +111,9 @@ authRoutes.post("/login", async (c) => {
 // Troca um refresh token válido por um novo access token + novo refresh (rotação). O
 // refresh é de uso único: o anterior é invalidado, barrando replay.
 authRoutes.post("/refresh", async (c) => {
-  const { refreshToken } = await c.req.json<{ refreshToken?: string }>().catch(() => ({}) as { refreshToken?: string });
-  if (!refreshToken) return c.json({ error: "refreshToken obrigatório" }, 400);
+  const parsed = RefreshBody.safeParse(await c.req.json().catch(() => ({})));
+  if (!parsed.success) return validationError(c, parsed.error);
+  const { refreshToken } = parsed.data;
 
   const rec = await consumeRefreshToken(c.env.SESSIONS, refreshToken);
   if (!rec) return c.json({ error: "Refresh token inválido ou expirado" }, 401);
@@ -127,7 +131,9 @@ authRoutes.post("/refresh", async (c) => {
 
 // Logout: revoga o refresh token apresentado (a sessão deixa de renovar). Idempotente.
 authRoutes.post("/logout", async (c) => {
-  const { refreshToken } = await c.req.json<{ refreshToken?: string }>().catch(() => ({}) as { refreshToken?: string });
+  // Idempotente: body ausente/inválido ainda retorna ok (nada a revogar).
+  const parsed = LogoutBody.safeParse(await c.req.json().catch(() => ({})));
+  const refreshToken = parsed.success ? parsed.data.refreshToken : undefined;
   if (refreshToken) await revokeRefreshToken(c.env.SESSIONS, refreshToken);
   return c.json({ ok: true });
 });
@@ -153,7 +159,9 @@ authRoutes.post("/mfa/verify", async (c) => {
   const user = token ? await verifyJwt(token, c.env.JWT_SECRET, { allowEnrollment: true }) : null;
   if (!user) return c.json({ error: "Unauthorized" }, 401);
 
-  const body = await c.req.json<{ totp: string }>();
+  const parsed = MfaVerifyBody.safeParse(await c.req.json().catch(() => ({})));
+  if (!parsed.success) return validationError(c, parsed.error);
+  const body = parsed.data;
   const pending = await c.env.SESSIONS.get(`mfa-pending:${user.email}`);
   if (!pending) return c.json({ error: "Setup expirado" }, 400);
 
