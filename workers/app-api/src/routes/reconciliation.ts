@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { z } from "zod";
 import { createEvent } from "@inova/events";
 import type { PrismaClient } from "@inova/db";
 import type { Env, TenantContext, AuthUser } from "../types";
@@ -6,7 +7,23 @@ import { verifyJwt } from "../auth";
 import { hasPermission } from "../rbac";
 import { getDb, resolveConnectionString } from "../db/client";
 import { writeAuditLog } from "../db/audit-store";
+import { EntityId, validationError } from "../schemas";
 import { importStatement, listBankTransactions, confirmMatch, rejectMatch, createManualMatch, suggestMatches } from "../db/reconciliation-store";
+
+// Schemas inline da conciliação bancária (não exportados; só esta rota os usa).
+const ImportStatementBody = z.object({
+  bankAccountId: EntityId,
+  ofx: z.string().min(1, "ofx é obrigatório"),
+  fileName: z.string().min(1).max(260).optional(),
+});
+
+const ManualMatchBody = z.object({
+  bankTransactionId: EntityId,
+  resourceType: z.enum(["payable", "receivable"], {
+    errorMap: () => ({ message: "resourceType deve ser 'payable' ou 'receivable'" }),
+  }),
+  resourceId: EntityId,
+});
 
 type ReconVars = { tenant: TenantContext; user: AuthUser; db: PrismaClient | null };
 
@@ -37,10 +54,9 @@ reconciliationRoutes.post("/import", async (c) => {
   const user = c.get("user");
   if (!hasPermission(user.role, "finance:write")) return c.json({ error: "Forbidden" }, 403);
 
-  const body = await c.req.json<{ bankAccountId: string; ofx: string; fileName?: string }>().catch(() => null);
-  if (!body?.bankAccountId || !body?.ofx) {
-    return c.json({ error: "bankAccountId e ofx são obrigatórios" }, 400);
-  }
+  const parsed = ImportStatementBody.safeParse(await c.req.json().catch(() => ({})));
+  if (!parsed.success) return validationError(c, parsed.error);
+  const body = parsed.data;
 
   const result = await importStatement(c.get("db"), tenant.tenantId, {
     bankAccountId: body.bankAccountId,
@@ -118,10 +134,9 @@ reconciliationRoutes.post("/matches", async (c) => {
   const tenant = c.get("tenant");
   const user = c.get("user");
   if (!hasPermission(user.role, "finance:write")) return c.json({ error: "Forbidden" }, 403);
-  const body = await c.req.json<{ bankTransactionId: string; resourceType: "payable" | "receivable"; resourceId: string }>().catch(() => null);
-  if (!body?.bankTransactionId || !body?.resourceType || !body?.resourceId) {
-    return c.json({ error: "bankTransactionId, resourceType e resourceId são obrigatórios" }, 400);
-  }
+  const parsed = ManualMatchBody.safeParse(await c.req.json().catch(() => ({})));
+  if (!parsed.success) return validationError(c, parsed.error);
+  const body = parsed.data;
   const result = await createManualMatch(c.get("db"), tenant.tenantId, body);
   if (!result) return c.json({ error: "Lançamento ou título não encontrado/aberto" }, 404);
   await audit(c.get("db"), user.userId, tenant.tenantId, "reconciliation.match.manual", result.id);

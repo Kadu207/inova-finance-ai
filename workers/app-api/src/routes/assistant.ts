@@ -1,9 +1,10 @@
 import { Hono } from "hono";
 import type { Env, TenantContext, AuthUser } from "../types";
-import { verifyJwt } from "../auth";
 import { hasPermission } from "../rbac";
+import { requireAuth } from "../middleware/auth";
 import { getDb, resolveConnectionString } from "../db/client";
 import { getCashFlow, listPayables, listReceivables, getAgenda } from "../db/finance-store";
+import { AssistantQuery, validationError } from "../schemas";
 
 type AssistantVars = { tenant: TenantContext; user: AuthUser };
 
@@ -11,16 +12,7 @@ export const assistantRoutes = new Hono<{ Bindings: Env; Variables: AssistantVar
 
 // Exige JWT + finance:read. O tenant é derivado do JWT (C1) → o assistente só
 // enxerga os dados do próprio tenant (reforçado pela RLS no banco).
-assistantRoutes.use("*", async (c, next) => {
-  const token = c.req.header("Authorization")?.replace("Bearer ", "");
-  if (!token) return c.json({ error: "Unauthorized" }, 401);
-  const user = await verifyJwt(token, c.env.JWT_SECRET);
-  if (!user) return c.json({ error: "Invalid token" }, 401);
-  if (!hasPermission(user.role, "finance:read")) return c.json({ error: "Forbidden" }, 403);
-  c.set("tenant", { ...c.get("tenant"), tenantId: user.tenantId, userId: user.userId });
-  c.set("user", user);
-  await next();
-});
+assistantRoutes.use("*", requireAuth("finance:read"));
 
 type Intent = "balance" | "payables" | "receivables" | "agenda" | "unknown";
 
@@ -77,8 +69,9 @@ async function phraseWithLlm(
 
 assistantRoutes.post("/", async (c) => {
   const tenant = c.get("tenant");
-  const body = await c.req.json<{ question?: string }>().catch(() => ({ question: "" }));
-  const question = (body.question ?? "").trim();
+  const parsed = AssistantQuery.safeParse(await c.req.json().catch(() => ({})));
+  if (!parsed.success) return validationError(c, parsed.error);
+  const question = parsed.data.question.trim();
   if (!question) return c.json({ error: "Pergunta vazia" }, 400);
 
   const db = await getDb(resolveConnectionString(c.env));

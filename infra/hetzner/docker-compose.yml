@@ -72,10 +72,14 @@ services:
       redis:
         condition: service_started
 
+  # Build context aponta para a raiz do repo porque o pacote compartilhado
+  # `packages/inova_fastapi` precisa estar no contexto (COPY packages/... no
+  # Dockerfile). Cada Dockerfile passou a referenciar seus proprios caminhos
+  # com o prefixo `services/<name>/`.
   ocr-api:
     build:
-      context: ../../services/ocr
-      dockerfile: Dockerfile
+      context: ../..
+      dockerfile: services/ocr/Dockerfile
     environment:
       DATABASE_URL: postgresql://inova:${POSTGRES_PASSWORD:-inova_dev}@postgres:5432/inova_finance
     ports:
@@ -86,24 +90,28 @@ services:
 
   fiscal-api:
     build:
-      context: ../../services/fiscal
-      dockerfile: Dockerfile
+      context: ../..
+      dockerfile: services/fiscal/Dockerfile
     ports:
       - "8816:8000"
 
   reporting-api:
     build:
-      context: ../../services/reporting
-      dockerfile: Dockerfile
+      context: ../..
+      dockerfile: services/reporting/Dockerfile
     ports:
       - "8817:8000"
 
   bridges-api:
     build:
-      context: ../../services/bridges
-      dockerfile: Dockerfile
+      context: ../..
+      dockerfile: services/bridges/Dockerfile
+    # Fail-closed: sem default. Deploy PRECISA passar os 3 secrets via env
+    # (host env ou .env) senao o container nao sobe (cf. fix-3/4/5 do Cartographer).
     environment:
-      VPS_WEBHOOK_SECRET: ${VPS_WEBHOOK_SECRET:-dev-secret-change-me}
+      VPS_WEBHOOK_SECRET: ${VPS_WEBHOOK_SECRET}
+      CHATWOOT_WEBHOOK_SECRET: ${CHATWOOT_WEBHOOK_SECRET}
+      N8N_TRIGGER_TOKEN: ${N8N_TRIGGER_TOKEN}
     ports:
       - "8814:8000"
 

@@ -1,31 +1,25 @@
 """VPS bridges for N8N and Chatwoot — complements Worker Messaging."""
 
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import Header, HTTPException, Request
 import hmac
-import hashlib
-import base64
 import os
 from pydantic import BaseModel
 
-app = FastAPI(title="Inova Integration Bridges", version="0.1.0")
+from inova_fastapi import (
+    IdempotencyHeader,
+    TenantHeader,
+    make_app,
+    router_health,
+    verify_hmac,
+)
+
+app = make_app("Inova Integration Bridges", "0.1.0")
+app.include_router(router_health("bridges", "0.1.0"))
+
 WEBHOOK_SECRET = os.environ["VPS_WEBHOOK_SECRET"]
 CHATWOOT_WEBHOOK_SECRET = os.environ["CHATWOOT_WEBHOOK_SECRET"]
 N8N_TRIGGER_TOKEN = os.environ["N8N_TRIGGER_TOKEN"]
 CHATWOOT_LINKS: dict[str, dict] = {}
-
-
-def _verify_hmac(body: bytes, header_value: str, secret: str) -> bool:
-    """Verify a sha256 HMAC over ``body`` using ``secret``.
-
-    Accepts either base64-encoded signatures (used by /vps/events) or
-    hex-encoded signatures (Chatwoot's default X-Chatwoot-Signature format).
-    Comparison is constant-time.
-    """
-    digest = hmac.new(secret.encode(), body, hashlib.sha256).digest()
-    return (
-        hmac.compare_digest(base64.b64encode(digest).decode(), header_value)
-        or hmac.compare_digest(digest.hex(), header_value)
-    )
 
 
 class ChatwootWebhook(BaseModel):
@@ -36,19 +30,14 @@ class ChatwootWebhook(BaseModel):
     inbox: dict | None = None
 
 
-@app.get("/health")
-def health():
-    return {"status": "ok", "service": "bridges"}
-
-
 @app.post("/vps/events")
 async def receive_event(
     request: Request,
+    x_tenant_id: TenantHeader,
     x_signature: str = Header(..., alias="X-Signature"),
-    x_tenant_id: str = Header(..., alias="X-Tenant-Id"),
 ):
     body = await request.body()
-    if not _verify_hmac(body, x_signature, WEBHOOK_SECRET):
+    if not verify_hmac(body, x_signature, WEBHOOK_SECRET):
         raise HTTPException(401, "Invalid signature")
     return {"received": True, "tenant_id": x_tenant_id}
 
@@ -57,8 +46,8 @@ async def receive_event(
 async def trigger_workflow(
     workflow_id: str,
     request: Request,
-    x_tenant_id: str = Header(..., alias="X-Tenant-Id"),
-    x_idempotency_key: str = Header(..., alias="X-Idempotency-Key"),
+    x_tenant_id: TenantHeader,
+    x_idempotency_key: IdempotencyHeader,
     x_trigger_token: str = Header(..., alias="X-Trigger-Token"),
 ):
     if not hmac.compare_digest(x_trigger_token, N8N_TRIGGER_TOKEN):
@@ -76,12 +65,12 @@ async def trigger_workflow(
 @app.post("/chatwoot/webhook")
 async def chatwoot_webhook(
     request: Request,
+    x_tenant_id: TenantHeader,
     x_chatwoot_signature: str = Header(..., alias="X-Chatwoot-Signature"),
-    x_tenant_id: str = Header(..., alias="X-Tenant-Id"),
     x_idempotency_key: str = Header(default="auto", alias="X-Idempotency-Key"),
 ):
     body = await request.body()
-    if not _verify_hmac(body, x_chatwoot_signature, CHATWOOT_WEBHOOK_SECRET):
+    if not verify_hmac(body, x_chatwoot_signature, CHATWOOT_WEBHOOK_SECRET):
         raise HTTPException(401, "invalid signature")
     payload = ChatwootWebhook.model_validate_json(body)
     if payload.event != "message_created":
