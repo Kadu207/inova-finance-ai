@@ -23,6 +23,7 @@
     "zod": "3.24.1"
   },
   "devDependencies": {
+    "@cloudflare/vitest-pool-workers": "^0.5.20",
     "@cloudflare/workers-types": "4.20260615.1",
     "@vitest/coverage-v8": "2.1.8",
     "tsx": "4.19.2",

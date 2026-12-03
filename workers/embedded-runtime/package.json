@@ -10,6 +10,7 @@
     "test": "vitest run"
   },
   "devDependencies": {
+    "@cloudflare/vitest-pool-workers": "^0.5.20",
     "@cloudflare/workers-types": "4.20260615.1",
     "typescript": "5.7.2",
     "vitest": "2.1.8",
