@@ -1,51 +1,21 @@
 import { describe, it, expect, beforeEach } from "vitest";
+import { makeCall, tokenFor, OFX_FIXTURES } from "@inova/testing";
 import app from "../app";
-import type { Env } from "../types";
-import { signJwt } from "../auth";
 import { createLocalEnv } from "../local-env";
 import { resetDbCacheForTests } from "../db/client";
 import { __memoryStoresForTests } from "../db/finance-store";
 import { __reconciliationMemoryForTests } from "../db/reconciliation-store";
 
-const env: Env = createLocalEnv();
+const env = createLocalEnv();
+const call = makeCall(app, env);
 
-function tokenFor(tenantId: string, role = "finance"): Promise<string> {
-  return signJwt(
-    { userId: `u-${tenantId}`, email: `a@${tenantId}.test`, tenantId, role, branchIds: ["branch_main"] },
-    env.JWT_SECRET,
-  );
-}
-
-function call(method: string, path: string, token: string, tenantId: string, body?: unknown): Promise<Response> {
-  return Promise.resolve(
-    app.fetch(
-      new Request(`http://localhost${path}`, {
-        method,
-        headers: {
-          "Content-Type": "application/json",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          "X-Tenant-Id": tenantId,
-          "X-Correlation-Id": "t",
-        },
-        body: body ? JSON.stringify(body) : undefined,
-      }),
-      env,
-    ),
-  );
-}
-
-const OFX_DEBIT = [
-  "<OFX><BANKTRANLIST>",
-  "<STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20260901<TRNAMT>-100.00<FITID>TX1<NAME>F</STMTTRN>",
-  "</BANKTRANLIST></OFX>",
-].join("\n");
+// US4 (suggest com confidence): OFX so com um debito (TX1 - R$100).
+const OFX_DEBIT = OFX_FIXTURES.debitOnly;
 
 type Txn = { id: string; type: string; status: string; match: { id: string; status: string; origin: string; confidence: number | null; reason: string | null } | null };
 
 describe("Conciliação US4 (sugestão por IA / heurística com confidence)", () => {
   beforeEach(() => {
-    delete process.env.DATABASE_URL;
-    delete process.env.OPENROUTER_API_KEY;
     resetDbCacheForTests();
     const { payables, receivables } = __memoryStoresForTests();
     payables.clear();

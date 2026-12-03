@@ -270,13 +270,17 @@ importers:
         version: 2.1.8(@types/node@22.10.2)(supports-color@10.2.2)
 
   packages/testing:
+    dependencies:
+      '@inova/auth':
+        specifier: workspace:*
+        version: link:../auth
+      hono:
+        specifier: 4.7.9
+        version: 4.7.9
     devDependencies:
       typescript:
         specifier: 5.7.2
         version: 5.7.2
-      vitest:
-        specifier: 2.1.8
-        version: 2.1.8(@types/node@22.10.2)(supports-color@10.2.2)
 
   packages/ui:
     devDependencies:
@@ -339,6 +343,9 @@ importers:
       '@cloudflare/workers-types':
         specifier: 4.20260615.1
         version: 4.20260615.1
+      '@inova/testing':
+        specifier: workspace:*
+        version: link:../../packages/testing
       '@vitest/coverage-v8':
         specifier: 2.1.8
         version: 2.1.8(supports-color@10.2.2)(vitest@2.1.8(@types/node@22.10.2)(supports-color@10.2.2))
