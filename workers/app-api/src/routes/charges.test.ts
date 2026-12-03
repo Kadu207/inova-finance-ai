@@ -1,38 +1,14 @@
 import { describe, it, expect, beforeEach } from "vitest";
+import { makeCall, tokenFor } from "@inova/testing";
 import app from "../app";
 import type { Env } from "../types";
-import { signJwt } from "../auth";
 import { createLocalEnv } from "../local-env";
 import { resetDbCacheForTests } from "../db/client";
 import { __memoryStoresForTests } from "../db/finance-store";
 import { __chargesMemoryForTests } from "../db/charges-store";
 
 const env: Env = createLocalEnv();
-
-function tokenFor(tenantId: string, role = "finance"): Promise<string> {
-  return signJwt(
-    { userId: `u-${tenantId}`, email: `a@${tenantId}.test`, tenantId, role, branchIds: ["branch_main"] },
-    env.JWT_SECRET,
-  );
-}
-
-function call(method: string, path: string, token: string, tenantId: string, body?: unknown): Promise<Response> {
-  return Promise.resolve(
-    app.fetch(
-      new Request(`http://localhost${path}`, {
-        method,
-        headers: {
-          "Content-Type": "application/json",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          "X-Tenant-Id": tenantId,
-          "X-Correlation-Id": "t",
-        },
-        body: body ? JSON.stringify(body) : undefined,
-      }),
-      env,
-    ),
-  );
-}
+const call = makeCall(app, env);
 
 async function sign(body: string): Promise<string> {
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.VPS_WEBHOOK_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
@@ -60,8 +36,6 @@ async function createReceivable(token: string, tenantId: string, amount = "200.0
 
 describe("Boleto/PIX — cobranças via PSP + webhook", () => {
   beforeEach(() => {
-    delete process.env.DATABASE_URL;
-    delete process.env.ASAAS_API_KEY;
     resetDbCacheForTests();
     const { payables, receivables } = __memoryStoresForTests();
     payables.clear();

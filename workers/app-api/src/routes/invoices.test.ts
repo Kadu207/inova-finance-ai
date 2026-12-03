@@ -1,38 +1,14 @@
 import { describe, it, expect, beforeEach } from "vitest";
+import { makeCall, tokenFor } from "@inova/testing";
 import app from "../app";
 import type { Env } from "../types";
-import { signJwt } from "../auth";
 import { createLocalEnv } from "../local-env";
 import { resetDbCacheForTests } from "../db/client";
 import { __memoryStoresForTests } from "../db/finance-store";
 import { __invoicesMemoryForTests } from "../db/invoices-store";
 
 const env: Env = createLocalEnv();
-
-function tokenFor(tenantId: string, role = "finance"): Promise<string> {
-  return signJwt(
-    { userId: `u-${tenantId}`, email: `a@${tenantId}.test`, tenantId, role, branchIds: ["branch_main"] },
-    env.JWT_SECRET,
-  );
-}
-
-function call(method: string, path: string, token: string, tenantId: string, body?: unknown): Promise<Response> {
-  return Promise.resolve(
-    app.fetch(
-      new Request(`http://localhost${path}`, {
-        method,
-        headers: {
-          "Content-Type": "application/json",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          "X-Tenant-Id": tenantId,
-          "X-Correlation-Id": "t",
-        },
-        body: body ? JSON.stringify(body) : undefined,
-      }),
-      env,
-    ),
-  );
-}
+const call = makeCall(app, env);
 
 async function sign(body: string): Promise<string> {
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.VPS_WEBHOOK_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
@@ -55,8 +31,6 @@ function nfseWebhook(body: string, signature?: string): Promise<Response> {
 
 describe("NFS-e — emissão via provedor + webhook de status", () => {
   beforeEach(() => {
-    delete process.env.DATABASE_URL;
-    delete process.env.NFSE_API_KEY;
     resetDbCacheForTests();
     const { payables, receivables } = __memoryStoresForTests();
     payables.clear();
@@ -110,5 +84,35 @@ describe("NFS-e — emissão via provedor + webhook de status", () => {
   it("webhook sem assinatura → 401", async () => {
     const res = await nfseWebhook(JSON.stringify({ providerId: "x" }));
     expect(res.status).toBe(401);
+  });
+
+  // fix-15: cobertura do HMAC + tenant parse cobertos acima parcialmente; abaixo
+  // os edge cases que faltavam (bad signature, body não-JSON, externalReference malformado).
+
+  it("webhook com assinatura inválida → 401 (fix-15)", async () => {
+    const wbody = JSON.stringify({ providerId: "x", externalReference: "na:fake", status: "issued", number: "N1" });
+    const res = await nfseWebhook(wbody, "assinatura-invalida-base64==");
+    expect(res.status).toBe(401);
+  });
+
+  it("webhook com body não-JSON (assinado) → 200 skipped (fix-15 — idempotência via zod passthrough)", async () => {
+    const bad = "<xml>not-json</xml>";
+    const res = await nfseWebhook(bad, await sign(bad));
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as { received: boolean; skipped: boolean };
+    expect(json.received).toBe(true);
+    expect(json.skipped).toBe(true);
+  });
+
+  it("webhook com externalReference malformado (sem ':') → 200 skipped e NÃO atualiza nada (fix-15 tenant parse)", async () => {
+    const t = await tokenFor("na");
+    const inv = (await (await call("POST", "/api/invoices", t, "na", { serviceDescription: "S2", amount: "77.00", customerName: "C2" })).json()) as { data: { id: string; providerId: string; number: string | null } };
+    const originalNumber = inv.data.number;
+    // externalReference sem ":" — tenant parse falha, update deve ser descartado silenciosamente
+    const wbody = JSON.stringify({ providerId: inv.data.providerId, externalReference: "sem-dois-pontos", status: "issued", number: "NFSE-NAO-DEVERIA-APLICAR" });
+    const res = await nfseWebhook(wbody, await sign(wbody));
+    expect(res.status).toBe(200);
+    const list = (await (await call("GET", "/api/invoices", t, "na")).json()) as { data: Array<{ id: string; number: string | null }> };
+    expect(list.data.find((i) => i.id === inv.data.id)!.number).toBe(originalNumber);
   });
 });

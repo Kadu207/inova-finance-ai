@@ -1,8 +1,13 @@
-import { defineConfig } from "vitest/config";
+import { defineWorkersConfig } from "@cloudflare/vitest-pool-workers/config";
 
-export default defineConfig({
+export default defineWorkersConfig({
   test: {
-    environment: "node",
+    setupFiles: ["./vitest.setup.ts"],
+    poolOptions: {
+      workers: {
+        wrangler: { configPath: "./wrangler.jsonc" },
+      },
+    },
     coverage: {
       provider: "v8",
       // lcovonly: relatório consumido pelo SonarCloud (sonar.javascript.lcov.reportPaths).
